@@ -137,13 +137,15 @@ function activate(g, inputs) {
 const ctx = document.getElementById('c').getContext('2d');
 const status = document.getElementById('s');
 let img, masks, birds, pipes, base, score, done;
+// Play mode: state is 'ready', 'flying' or 'over'; training holds the paused AI round.
+let play = false, state, flap, overAt, training;
 
 function newPipe() {
   const h = 50 + Math.floor(rnd() * 400);
   return { x: 700, h, top: h - img.pipe.height, bottom: h + GAP, passed: false };
 }
-function startRound() {
-  birds = population.map(g => {
+function startRound(genomes = population) {
+  birds = genomes.map(g => {
     g.fitness = 0;
     return { g, x: 230, y: 350, tilt: 0, t: 0, vel: 0, start: 350, n: 0, f: 0 };
   });
@@ -159,6 +161,44 @@ function restart() {
   population = Array.from({ length: POP }, newGenome);
   speciate();
   startRound();
+}
+function newGame() {
+  state = 'ready';
+  startRound([{ fitness: 0 }]);
+}
+function setPlay(on) {
+  if (on) training = { birds, pipes, base, score };
+  play = on;
+  if (on) newGame();
+  else ({ birds, pipes, base, score } = training);
+  document.getElementById('r').hidden = on;
+  document.getElementById('m').textContent = on ? 'Watch the AI' : 'Play yourself';
+}
+function press() {
+  if (!play) return;
+  if (state === 'over') {
+    // Ignore taps right after a crash so a late flap does not skip the score.
+    if (performance.now() - overAt > 500) newGame();
+    return;
+  }
+  state = 'flying';
+  flap = true;
+}
+function playStep() {
+  if (state !== 'flying') return;
+  const player = birds[0];
+  step();
+  if (!birds.length) {
+    birds = [player];
+    state = 'over';
+    overAt = performance.now();
+  }
+}
+function wantsFlap(b, next) {
+  if (!play) return activate(b.g, [b.y, Math.abs(b.y - next.h), Math.abs(b.y - next.bottom)]) > 0.5;
+  const f = flap;
+  flap = false;
+  return f;
 }
 function moveBird(b) {
   b.t++;
@@ -191,7 +231,7 @@ function step() {
   for (const b of birds) {
     moveBird(b);
     b.g.fitness += 0.1;
-    if (activate(b.g, [b.y, Math.abs(b.y - next.h), Math.abs(b.y - next.bottom)]) > 0.5) {
+    if (wantsFlap(b, next)) {
       b.vel = -10.5;
       b.t = 0;
       b.start = b.y;
@@ -242,7 +282,12 @@ function draw() {
     ctx.drawImage(i, -i.width / 2, -i.height / 2);
     ctx.restore();
   }
-  status.textContent = (done ? done + ' ' : '') + 'Generation ' + (generation + 1) + ' · ' + birds.length + ' of ' + population.length + ' birds alive';
+  if (play && state !== 'flying') {
+    ctx.textAlign = 'center';
+    if (state === 'over') ctx.fillText('Game over', W / 2, 250);
+    ctx.fillText('Tap or press space', W / 2, 300);
+  }
+  status.textContent = play ? 'Your game' : (done ? done + ' ' : '') + 'Generation ' + (generation + 1) + ' · ' + birds.length + ' of ' + population.length + ' birds alive';
 }
 
 // --- Loading and main loop ---
@@ -269,11 +314,21 @@ function mask(c) {
   masks = { top: mask(pipeTop), bottom: mask(pipe), birds: birds.map(mask) };
   restart();
   document.getElementById('r').onclick = restart;
+  document.getElementById('m').onclick = e => { setPlay(!play); e.currentTarget.blur(); };
+  ctx.canvas.onpointerdown = press;
+  document.onkeydown = e => {
+    if (!play || e.code !== 'Space' || e.target.tagName === 'BUTTON') return;
+    e.preventDefault();
+    if (!e.repeat) press();
+  };
   let last = performance.now(), owed = 0;
   requestAnimationFrame(function frame(now) {
     owed = Math.min(owed + now - last, 100);
     last = now;
-    for (; owed >= 1000 / 30; owed -= 1000 / 30) if (!done) step();
+    for (; owed >= 1000 / 30; owed -= 1000 / 30) {
+      if (play) playStep();
+      else if (!done) step();
+    }
     draw();
     requestAnimationFrame(frame);
   });
